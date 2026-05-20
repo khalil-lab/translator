@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+sounddevice
+numpy
+faster-whisper
+requests
+websockets
+silero-vad
+torch
+torchaudio

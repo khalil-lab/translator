@@ -1,0 +1,21 @@
+
+services:
+
+  translator:
+    build: .
+    container_name: khutba-translator
+
+    ports:
+      - "8000:8000"
+
+    privileged: true
+    devices:
+      - "/dev/snd:/dev/snd"
+
+    volumes:
+      - .:/app
+
+    environment:
+      - PYTHONUNBUFFERED=1
+
+    restart: unless-stopped

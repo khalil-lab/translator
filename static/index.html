@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Khutba Translator</title>
+
+    <style>
+        body {
+            background: #111;
+            color: white;
+            font-family: Arial;
+            padding: 40px;
+        }
+
+        #translation {
+            font-size: 42px;
+            line-height: 1.5;
+            margin-top: 40px;
+        }
+
+        h1 {
+            color: #4CAF50;
+        }
+    </style>
+</head>
+<body>
+
+<h1>🎙️ Arabic → French Live Translation</h1>
+
+<div id="translation">
+Waiting for speech...
+</div>
+
+<script>
+const translationDiv = document.getElementById("translation")
+
+const ws = new WebSocket(`ws://${window.location.host}/ws`)
+
+ws.onmessage = (event) => {
+    translationDiv.innerText = event.data
+}
+</script>
+
+</body>
+</html>

@@ -1,118 +1,105 @@
-import threading
-import queue
+import asyncio
 import numpy as np
-import sounddevice as sd
-from collections import deque
+from fastapi import FastAPI, WebSocket
+import uvicorn
 from faster_whisper import WhisperModel
+import threading
+
+app = FastAPI()
+
+model = WhisperModel("base", compute_type="int8")
+
+clients = set()
 
 # =========================================================
-# CONFIG
+# WEBSOCKET CONNECTIONS
 # =========================================================
+@app.websocket("/ws")
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    clients.add(ws)
 
-SAMPLE_RATE = 16000
-BLOCK_SIZE = 320
-
-CHUNK_INTERVAL_SEC = 2.5      # how often we CHECK
-CHUNK_SIZE_SEC = 6.0          # how much audio we send
-MAX_CHUNK_SEC = 12.0
-
-BUFFER_MAX = 30  # seconds safety buffer
-
-# =========================================================
-# MODEL
-# =========================================================
-
-whisper = WhisperModel("base", compute_type="int8")
-
-# =========================================================
-# SHARED BUFFERS
-# =========================================================
-
-audio_buffer = deque(maxlen=SAMPLE_RATE * BUFFER_MAX)
-audio_queue = queue.Queue()
-
-lock = threading.Lock()
-
-# =========================================================
-# THREAD 1: MICROPHONE (ONLY CAPTURE)
-# =========================================================
-
-def mic_stream():
-    print("🎤 Mic started")
-
-    with sd.InputStream(
-        samplerate=SAMPLE_RATE,
-        channels=1,
-        dtype="float32",
-        blocksize=BLOCK_SIZE
-    ) as stream:
-
+    try:
         while True:
-            data, _ = stream.read(BLOCK_SIZE)
-            audio = data[:, 0]
-
-            with lock:
-                audio_buffer.extend(audio)
+            await asyncio.sleep(1)
+    except:
+        clients.remove(ws)
 
 # =========================================================
-# THREAD 2: CHUNK MANAGER (DECIDES WHAT TO SEND)
+# BROADCAST FUNCTION
 # =========================================================
+async def broadcast(text):
+    dead = []
 
-def chunk_manager():
+    for c in clients:
+        try:
+            await c.send_text(text)
+        except:
+            dead.append(c)
 
-    last_sent_index = 0
+    for d in dead:
+        clients.remove(d)
 
-    print("🧠 Chunk manager running")
+# =========================================================
+# YOUR TRANSCRIBER (MODIFIED)
+# =========================================================
+def transcriber(audio_queue):
+    print("🧠 Whisper running")
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
 
     while True:
+        chunk = audio_queue.get()
+        audio = np.array(chunk, dtype=np.float32)
 
-        threading.Event().wait(CHUNK_INTERVAL_SEC)
+        segments, _ = model.transcribe(audio, language="ar")
+        text = "".join(s.text for s in segments).strip()
 
-        with lock:
-            buffer_list = list(audio_buffer)
+        print("📝", text)
 
-        if len(buffer_list) < SAMPLE_RATE * CHUNK_SIZE_SEC:
+        # send to websocket clients
+        loop.run_until_complete(broadcast(text))
+
+# =========================================================
+# AUDIO PART (keep your code unchanged)
+# =========================================================
+from collections import deque
+import sounddevice as sd
+import queue
+
+SAMPLE_RATE = 16000
+BLOCK = 320
+
+audio_buffer = deque(maxlen=SAMPLE_RATE * 30)
+audio_queue = queue.Queue()
+
+def mic():
+    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32") as s:
+        while True:
+            data, _ = s.read(BLOCK)
+            audio_buffer.extend(data[:, 0])
+
+def chunker():
+    import time
+    while True:
+        time.sleep(2.5)
+
+        if len(audio_buffer) < SAMPLE_RATE * 6:
             continue
 
-        # take last N seconds
-        chunk_size = int(SAMPLE_RATE * CHUNK_SIZE_SEC)
-        chunk = buffer_list[-chunk_size:]
-
+        chunk = list(audio_buffer)[-SAMPLE_RATE * 6:]
         audio_queue.put(chunk)
 
 # =========================================================
-# THREAD 3: TRANSCRIBER (WHISPER)
+# START EVERYTHING
 # =========================================================
+def start_backend():
+    threading.Thread(target=mic, daemon=True).start()
+    threading.Thread(target=chunker, daemon=True).start()
+    threading.Thread(target=transcriber, args=(audio_queue,), daemon=True).start()
 
-def transcriber():
-
-    print("🧠 Whisper worker running")
-
-    while True:
-
-        chunk = audio_queue.get()
-
-        audio = np.array(chunk, dtype=np.float32)
-
-        print("\n🧠 Transcribing...")
-
-        segments, _ = whisper.transcribe(
-            audio,
-            language="ar"
-        )
-
-        text = "".join(s.text for s in segments).strip()
-
-        print("\n📝 RESULT:")
-        print(text)
-        print()
-
-# =========================================================
-# START SYSTEM
-# =========================================================
-
-threading.Thread(target=mic_stream, daemon=True).start()
-threading.Thread(target=chunk_manager, daemon=True).start()
-threading.Thread(target=transcriber, daemon=True).start()
-
-threading.Event().wait()
+# start server
+if __name__ == "__main__":
+    start_backend()
+    uvicorn.run(app, host="0.0.0.0", port=8000)
